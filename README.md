@@ -1,2 +1,2 @@
-# einedit
-Work in progress text editor
+# parsyc
+Work in progress parser combinator library in C
