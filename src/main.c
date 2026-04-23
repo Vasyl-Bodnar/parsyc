@@ -37,7 +37,7 @@ ParsycResult ch(char *str, size_t len, void *arg[ARG_CNT]) {
     if (len && *str == test) {
         return (ParsycResult){Ok, (void *)(uintptr_t)test, {str + 1, len - 1}};
     } else {
-        return (ParsycResult){Err};
+        return (ParsycResult){Err, 0, {str, len}};
     }
 }
 
@@ -52,7 +52,7 @@ ParsycResult str(char *str, size_t len, void *arg[ARG_CNT]) {
         return (ParsycResult){
             Ok, (void *)test_str, {str + test_str_len, len - test_str_len}};
     } else {
-        return (ParsycResult){Err};
+        return (ParsycResult){Err, 0, {str, len}};
     }
 }
 
@@ -115,6 +115,40 @@ ParsycFn chain_combine_fn(ParsycFn *f, ParsycFn *g,
     return (ParsycFn){chain_combine, {f, g, combine}};
 }
 
+ParsycResult many(char *str, size_t len, void *arg[ARG_CNT]) {
+    ParsycFn *f = arg[0];
+
+    ParsycResult oth_res, res = f->fn(str, len, f->arg);
+    while (res.tag != Err) {
+        oth_res = f->fn(res.rest.str, res.rest.len, f->arg);
+        if (oth_res.tag == Err) {
+            return res;
+        }
+        res = oth_res;
+    }
+
+    return (ParsycResult){Ok, 0, {str, len}};
+}
+
+ParsycFn many_fn(ParsycFn *f) { return (ParsycFn){many, {(void *)f}}; }
+
+ParsycResult some(char *str, size_t len, void *arg[ARG_CNT]) {
+    ParsycFn *f = arg[0];
+
+    ParsycResult oth_res, res = f->fn(str, len, f->arg);
+    while (res.tag != Err) {
+        oth_res = f->fn(res.rest.str, res.rest.len, f->arg);
+        if (oth_res.tag == Err) {
+            return res;
+        }
+        res = oth_res;
+    }
+
+    return res;
+}
+
+ParsycFn some_fn(ParsycFn *f) { return (ParsycFn){some, {(void *)f}}; }
+
 ParsycResult parse(char *str, size_t len, ParsycFn parser) {
     return parser.fn(str, len, parser.arg);
 }
@@ -131,11 +165,52 @@ void print_parsyc(ParsycResult res) {
         }
         break;
     case Err:
-        printf("Err\n");
+        if (res.rest.len > 5) {
+            printf("Err, rest = \"%.5s...\":%zu \n", res.rest.str,
+                   res.rest.len);
+        } else {
+            printf("Err, rest = \"%s\":%zu \n", res.rest.str, res.rest.len);
+        }
         break;
     }
 }
 
+ParsycResult between_ch(char *str, size_t len, void *arg[ARG_CNT]) {
+    char test_l = (char)(uintptr_t)arg[0];
+    ParsycFn *f = arg[1];
+    char test_r = (char)(uintptr_t)arg[2];
+
+    ParsycFn first = ch_fn(test_l);
+    ParsycFn last = ch_fn(test_r);
+
+    ParsycFn chain_0 = chain_fn(&first, f);
+    ParsycFn chain_1 = chain_fn(&chain_0, &last);
+
+    return chain_1.fn(str, len, chain_1.arg);
+}
+
+ParsycFn between_ch_fn(char test_ch_left, ParsycFn *f, char test_ch_right) {
+    return (ParsycFn){between_ch,
+                      {(void *)(uintptr_t)test_ch_left, (void *)f,
+                       (void *)(uintptr_t)test_ch_right}};
+}
+
+/* Currently without space support however
+ * a () (a a (a))
+ */
+ParsycResult recognize_lisp(char *str, size_t len, void *arg[ARG_CNT]) {
+    ParsycFn elems;
+    ParsycFn sym = ch_fn('a');
+    ParsycFn list = between_ch_fn('(', &elems, ')');
+    ParsycFn elem = choose_fn(&list, &sym);
+    elems = many_fn(&elem);
+
+    return elems.fn(str, len, elems.arg);
+}
+
+ParsycFn recognize_lisp_fn() { return (ParsycFn){recognize_lisp, {}}; }
+
+/*
 // Combine into a malloced string
 void *cs_to_s(void *c0, void *c1) {
     char *s = malloc(3);
@@ -144,8 +219,16 @@ void *cs_to_s(void *c0, void *c1) {
     s[2] = 0;
     return s;
 }
+*/
 
 int main(void) {
+    ParsycResult lisp_res = parse("aa()()a(aa(a))a", strlen("aa()()a(aa(a))a"),
+                                  recognize_lisp_fn());
+    print_parsyc(lisp_res);
+    return 0;
+}
+
+void test_0(void) {
     ParsycFn ch_a = ch_fn('a');
     ParsycFn ch_b = ch_fn('b');
     ParsycFn str_c = str_fn("cc", 2);
@@ -159,6 +242,4 @@ int main(void) {
     ParsycResult bc = parse("abcc", 4, chain_all);
     print_parsyc(bc);
     printf("Resulting String: %s\n", (char *)bc.value);
-
-    return 0;
 }
