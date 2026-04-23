@@ -5,6 +5,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+#define ARG_CNT 7
 
 enum result_tag {
     Ok = 0,
@@ -21,16 +24,16 @@ typedef struct ParsycResult {
 } ParsycResult;
 
 typedef struct ParsycFn {
-    ParsycResult (*fn)(char *str, size_t len, void *arg[7]);
-    void *arg[7];
+    ParsycResult (*fn)(char *str, size_t len, void *arg[ARG_CNT]);
+    void *arg[ARG_CNT];
 } ParsycFn;
 
 typedef struct ParsycFnCombine {
     void *(*fn)(void *, void *);
 } ParsycFnCombine;
 
-ParsycResult ch(char *str, size_t len, void *test_ch[7]) {
-    char test = *(char *)test_ch;
+ParsycResult ch(char *str, size_t len, void *arg[ARG_CNT]) {
+    char test = *(char *)arg;
     if (len && *str == test) {
         return (ParsycResult){Ok, (void *)(uintptr_t)test, {str + 1, len - 1}};
     } else {
@@ -42,9 +45,41 @@ ParsycFn ch_fn(char test_ch) {
     return (ParsycFn){ch, {(void *)(uintptr_t)test_ch}};
 }
 
-ParsycResult chain(char *str, size_t len, void *arg[7]) {
+ParsycResult str(char *str, size_t len, void *arg[ARG_CNT]) {
+    char *test_str = (char *)arg[0];
+    size_t test_str_len = (size_t)arg[1];
+    if (len >= test_str_len && !memcmp(str, test_str, test_str_len)) {
+        return (ParsycResult){
+            Ok, (void *)test_str, {str + test_str_len, len - test_str_len}};
+    } else {
+        return (ParsycResult){Err};
+    }
+}
+
+ParsycFn str_fn(char *test_str, size_t len) {
+    return (ParsycFn){str, {(void *)test_str, (void *)len}};
+}
+
+ParsycResult choose(char *str, size_t len, void *arg[ARG_CNT]) {
     ParsycFn *f = arg[0];
     ParsycFn *g = arg[1];
+
+    ParsycResult res = f->fn(str, len, f->arg);
+    if (res.tag == Err) {
+        return g->fn(str, len, g->arg);
+    }
+
+    return res;
+}
+
+ParsycFn choose_fn(ParsycFn *f, ParsycFn *g) {
+    return (ParsycFn){choose, {(void *)f, (void *)g}};
+}
+
+ParsycResult chain(char *str, size_t len, void *arg[ARG_CNT]) {
+    ParsycFn *f = arg[0];
+    ParsycFn *g = arg[1];
+
     ParsycResult res = f->fn(str, len, f->arg);
     if (res.tag == Err) {
         return res;
@@ -57,10 +92,11 @@ ParsycFn chain_fn(ParsycFn *f, ParsycFn *g) {
     return (ParsycFn){chain, {(void *)f, (void *)g}};
 }
 
-ParsycResult chain_combine(char *str, size_t len, void *arg[7]) {
+ParsycResult chain_combine(char *str, size_t len, void *arg[ARG_CNT]) {
     ParsycFn *f = arg[0];
     ParsycFn *g = arg[1];
     void *(*combine)(void *, void *) = arg[2];
+
     ParsycResult res = f->fn(str, len, f->arg);
     if (res.tag == Err) {
         return res;
@@ -86,8 +122,8 @@ ParsycResult parse(char *str, size_t len, ParsycFn parser) {
 void print_parsyc(ParsycResult res) {
     switch (res.tag) {
     case Ok:
-        if (res.rest.len > 3) {
-            printf("Ok, value = %p, rest = \"%.3s...\":%zu \n", res.value,
+        if (res.rest.len > 5) {
+            printf("Ok, value = %p, rest = \"%.5s...\":%zu \n", res.value,
                    res.rest.str, res.rest.len);
         } else {
             printf("Ok, value = %p, rest = \"%s\":%zu \n", res.value,
@@ -112,13 +148,17 @@ void *cs_to_s(void *c0, void *c1) {
 int main(void) {
     ParsycFn ch_a = ch_fn('a');
     ParsycFn ch_b = ch_fn('b');
-    ParsycFn ch_c = ch_fn('c');
-    ParsycFn chain_ab = chain_fn(&ch_a, &ch_b);
-    ParsycFn chain_all = chain_fn(&chain_ab, &ch_c);
-    ParsycFn chain_combine_all = chain_combine_fn(&chain_ab, &ch_c, cs_to_s);
-    print_parsyc(parse("abc", 3, chain_all));
-    print_parsyc(parse("abc", 3, chain_combine_all));
-    printf("Resulting String: %s\n",
-           (char *)parse("abc", 3, chain_combine_all).value);
+    ParsycFn str_c = str_fn("cc", 2);
+    ParsycFn choose_ab = choose_fn(&ch_a, &ch_b);
+    ParsycFn chain_ab = chain_fn(&choose_ab, &choose_ab);
+    ParsycFn chain_all = chain_fn(&chain_ab, &str_c);
+
+    print_parsyc(parse("bbcc", 4, choose_ab));
+    print_parsyc(parse("abcc", 4, chain_ab));
+
+    ParsycResult bc = parse("abcc", 4, chain_all);
+    print_parsyc(bc);
+    printf("Resulting String: %s\n", (char *)bc.value);
+
     return 0;
 }
