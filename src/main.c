@@ -132,6 +132,28 @@ ParsycResult many(char *str, size_t len, void *arg[ARG_CNT]) {
 
 ParsycFn many_fn(ParsycFn *f) { return (ParsycFn){many, {(void *)f}}; }
 
+ParsycResult many_acc(char *str, size_t len, void *arg[ARG_CNT]) {
+    ParsycFn *f = arg[0];
+    void *acc = arg[1];
+    void (*fold)(void *, void *) = arg[2];
+
+    ParsycResult oth_res, res = f->fn(str, len, f->arg);
+    while (res.tag != Err) {
+        fold(acc, res.value);
+        oth_res = f->fn(res.rest.str, res.rest.len, f->arg);
+        if (oth_res.tag == Err) {
+            return res;
+        }
+        res = oth_res;
+    }
+
+    return (ParsycResult){Ok, 0, {str, len}};
+}
+
+ParsycFn many_acc_fn(ParsycFn *f, void *acc, void (*fold)(void *, void *)) {
+    return (ParsycFn){many_acc, {f, acc, fold}};
+}
+
 ParsycResult some(char *str, size_t len, void *arg[ARG_CNT]) {
     ParsycFn *f = arg[0];
 
@@ -182,49 +204,128 @@ ParsycResult between_ch(char *str, size_t len, void *arg[ARG_CNT]) {
 
     ParsycFn first = ch_fn(test_l);
     ParsycFn last = ch_fn(test_r);
+    ParsycFn chain = chain_fn(&first, f);
 
-    ParsycFn chain_0 = chain_fn(&first, f);
-    ParsycFn chain_1 = chain_fn(&chain_0, &last);
+    ParsycResult res = chain.fn(str, len, chain.arg);
+    if (res.tag == Err) {
+        return res;
+    }
 
-    return chain_1.fn(str, len, chain_1.arg);
+    ParsycResult oth_res = last.fn(res.rest.str, res.rest.len, last.arg);
+
+    if (oth_res.tag == Err) {
+        return res;
+    }
+
+    return (ParsycResult){Ok, res.value, oth_res.rest};
 }
 
 ParsycFn between_ch_fn(char test_ch_left, ParsycFn *f, char test_ch_right) {
-    return (ParsycFn){between_ch,
-                      {(void *)(uintptr_t)test_ch_left, (void *)f,
-                       (void *)(uintptr_t)test_ch_right}};
+    return (ParsycFn){
+        between_ch,
+        {(void *)(uintptr_t)test_ch_left, f, (void *)(uintptr_t)test_ch_right}};
 }
 
-/* Currently without space support however
- * a () (a a (a))
- */
-ParsycResult recognize_lisp(char *str, size_t len, void *arg[ARG_CNT]) {
+ParsycResult transform(char *str, size_t len, void *arg[ARG_CNT]) {
+    ParsycFn *f = arg[0];
+    void (*tform)(void *) = arg[1];
+
+    ParsycResult res = f->fn(str, len, f->arg);
+    if (res.tag == Ok) {
+        tform(&res.value);
+    }
+    return res;
+}
+
+ParsycFn transform_fn(ParsycFn *f, void (*tform)(void *)) {
+    return (ParsycFn){transform, {f, tform}};
+}
+
+// LISP
+enum lisp_type {
+    LispInvalid = 0,
+    LispList,
+    LispChar,
+};
+
+struct LispObj {
+    enum lisp_type type;
+    union {
+        struct LispObj *elems;
+        char c;
+    };
+};
+
+struct Arena {
+    size_t size;
+    char ptr[];
+};
+
+void tform_sym(void *sym) {
+    void **ref_value = sym;
+    struct LispObj *obj = malloc(sizeof(*obj));
+    obj->type = LispChar;
+    obj->c = *(char *)ref_value;
+    *ref_value = obj;
+}
+
+void tform_list(void *list) {
+    void **ref_value = list;
+    struct LispObj *obj = malloc(sizeof(*obj));
+    obj->type = LispList;
+    obj->elems = *ref_value;
+    *ref_value = obj;
+}
+
+void fold_syms(void *acc, void *a) {
+    struct Arena *arena = acc;
+    struct LispObj *obj = a;
+    memcpy(arena->ptr + arena->size, obj, sizeof(*obj));
+    arena->size += sizeof(*obj);
+}
+
+ParsycResult lisp(char *str, size_t len, void *arg[ARG_CNT]) {
+    struct Arena *arena = arg[0];
+
     ParsycFn elems;
     ParsycFn sym = ch_fn('a');
     ParsycFn list = between_ch_fn('(', &elems, ')');
-    ParsycFn elem = choose_fn(&list, &sym);
-    elems = many_fn(&elem);
+
+    ParsycFn obj_sym = transform_fn(&sym, tform_sym);
+    ParsycFn obj_list = transform_fn(&list, tform_list);
+    ParsycFn elem = choose_fn(&obj_list, &obj_sym);
+    elems = many_acc_fn(&elem, arena, fold_syms);
 
     return elems.fn(str, len, elems.arg);
 }
 
-ParsycFn recognize_lisp_fn() { return (ParsycFn){recognize_lisp, {}}; }
+ParsycFn lisp_fn(struct Arena *arena) { return (ParsycFn){lisp, {arena}}; }
 
-/*
-// Combine into a malloced string
-void *cs_to_s(void *c0, void *c1) {
-    char *s = malloc(3);
-    s[0] = (char)(uintptr_t)c0;
-    s[1] = (char)(uintptr_t)c1;
-    s[2] = 0;
-    return s;
+void print_lisp_list(struct LispObj *value) {
+    while (value->type != LispInvalid) {
+        switch (value->type) {
+        case LispInvalid:
+            printf("Invalid\n");
+            break;
+        case LispList:
+            printf("List %p\n", value->elems);
+            break;
+        case LispChar:
+            printf("Char %c\n", value->c);
+            break;
+        }
+        value += 1;
+    }
 }
-*/
 
 int main(void) {
-    ParsycResult lisp_res = parse("aa()()a(aa(a))a", strlen("aa()()a(aa(a))a"),
-                                  recognize_lisp_fn());
+    char space[4096] = {0};
+    struct Arena *arena = (struct Arena *)&space;
+
+    ParsycResult lisp_res =
+        parse("(aa()()a(aa(a))a)", strlen("(aa()()a(aa(a))a)"), lisp_fn(arena));
     print_parsyc(lisp_res);
+    print_lisp_list((struct LispObj *)arena->ptr);
     return 0;
 }
 
