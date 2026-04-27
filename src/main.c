@@ -156,6 +156,38 @@ ParsycFn many_acc(ParsycFn *f, void *acc, void (*fold)(void *, void *)) {
     return (ParsycFn){many_acc_fn, {f, acc, fold}};
 }
 
+ParsycResult many_acc_produce_fn(char *str, size_t len, void *arg[ARG_CNT]) {
+    ParsycFn *produce = arg[0];
+    ParsycFn *f = arg[1];
+    void (*fold)(void *, void *) = arg[2];
+
+    ParsycResult acc_res = produce->fn(str, len, produce->arg);
+    if (acc_res.tag == Err) {
+        return acc_res;
+    }
+
+    void *acc = acc_res.value;
+
+    ParsycResult oth_res, res = f->fn(str, len, f->arg);
+    if (res.tag == Err) {
+        return (ParsycResult){Ok, acc, res.rest};
+    }
+
+    while (1) {
+        fold(acc, res.value);
+        oth_res = f->fn(res.rest.str, res.rest.len, f->arg);
+        if (oth_res.tag == Err) {
+            return (ParsycResult){Ok, acc, res.rest};
+        }
+        res = oth_res;
+    }
+}
+
+ParsycFn many_acc_produce(ParsycFn *produce, ParsycFn *f,
+                          void (*fold)(void *, void *)) {
+    return (ParsycFn){many_acc_produce_fn, {produce, f, fold}};
+}
+
 ParsycResult some_fn(char *str, size_t len, void *arg[ARG_CNT]) {
     ParsycFn *f = arg[0];
 
@@ -252,14 +284,15 @@ enum lisp_type {
 };
 
 typedef struct LispObj {
+    struct LispObj *next;
     enum lisp_type type;
     union {
-        struct LispObj *elems;
+        struct LispObj *list;
         char c;
     };
 } LispObj;
 
-void tform_sym(Arena **arena, void *sym) {
+void map_sym(Arena **arena, void *sym) {
     void **ref_value = sym;
     LispObj *obj = alloc(arena, *obj);
     obj->type = LispChar;
@@ -267,51 +300,65 @@ void tform_sym(Arena **arena, void *sym) {
     *ref_value = obj;
 }
 
-void tform_list(Arena **arena, void *list) {
-    void **ref_value = list;
-    LispObj *obj = alloc(arena, *obj);
-    obj->type = LispList;
-    obj->elems = *ref_value;
-    *ref_value = obj;
+ParsycResult list_produce_fn(char *str, size_t len, void *arg[ARG_CNT]) {
+    Arena **arena = arg[0];
+
+    LispObj *list = alloc(arena, *list);
+    list->type = LispList;
+
+    return (ParsycResult){Ok, list, {str, len}};
 }
 
-void fold_syms(void *acc, void *a) {
-    [[maybe_unused]] Arena **arena = acc;
-    [[maybe_unused]] LispObj *obj = a;
-    // TODO: FOLD
+ParsycFn list_produce(Arena **arena) {
+    return (ParsycFn){list_produce_fn, {arena}};
+}
+
+void fold_elems(void *acc, void *a) {
+    LispObj *list = acc;
+    if (!list->list) {
+        list->list = a;
+        return;
+    }
+
+    LispObj *iter = list->list;
+    while (iter->next) {
+        iter = iter->next;
+    }
+    iter->next = a;
 }
 
 ParsycResult lisp_fn(char *str, size_t len, void *arg[ARG_CNT]) {
     Arena **arena = arg[0];
+    ParsycFn producer = list_produce(arena);
+
+    ParsycFn sym = ch('a');
+    ParsycFn obj_sym = map(arena, &sym, map_sym);
 
     ParsycFn elems;
-    ParsycFn sym = ch('a');
     ParsycFn list = between_ch('(', &elems, ')');
-
-    ParsycFn obj_sym = map(arena, &sym, tform_sym);
-    ParsycFn obj_list = map(arena, &list, tform_list);
-    ParsycFn elem = choose(&obj_list, &obj_sym);
-    elems = many_acc(&elem, arena, fold_syms);
+    ParsycFn elem = choose(&list, &obj_sym);
+    elems = many_acc_produce(&producer, &elem, fold_elems);
 
     return elems.fn(str, len, elems.arg);
 }
 
 ParsycFn lisp(Arena **arena) { return (ParsycFn){lisp_fn, {arena}}; }
 
-void print_lisp_list(LispObj *value) {
-    while (value->type != LispInvalid) {
+void print_lisp_list(LispObj *value, size_t offset) {
+    while (value) {
         switch (value->type) {
         case LispInvalid:
-            printf("Invalid\n");
+            printf("%*cInvalid\n", (int)offset, ' ');
             break;
         case LispList:
-            printf("List %p\n", value->elems);
+            printf("%*cList:\n", (int)offset, ' ');
+            print_lisp_list(value->list, offset + 2);
             break;
         case LispChar:
-            printf("Char %c\n", value->c);
+            printf("%*cChar %c\n", (int)offset, ' ', value->c);
             break;
         }
-        value += 1;
+        value = value->next;
     }
 }
 
@@ -322,7 +369,7 @@ int main(void) {
     ParsycResult lisp_res =
         parse("(aa()()a(aa(a))a)", strlen("(aa()()a(aa(a))a)"), lisp(&arena));
     print_parsyc(lisp_res);
-    print_lisp_list((LispObj *)arena->space);
+    print_lisp_list(lisp_res.value, 0);
     return 0;
 }
 
